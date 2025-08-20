@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Dash Runner — Geometry Dash-style</title>
+<style>
+  :root{
+    --bg:#071428;
+    --panel:#0f1722;
+    --accent:#58d7ff;
+    --muted:#9fb3c9;
+  }
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:var(--bg);color:#e6f4ff}
+  #gameWrap{max-width:1100px;margin:18px auto;padding:14px;display:grid;grid-template-columns:1fr 320px;gap:16px}
+  canvas{display:block;width:100%;border-radius:10px;box-shadow:0 10px 40px rgba(0,0,0,.6);background:linear-gradient(#071428,#022033)}
+  .panel{background:linear-gradient(180deg,var(--panel),#07121a);border-radius:10px;padding:12px;box-shadow:inset 0 -2px 8px rgba(0,0,0,.4)}
+  h1{margin:0 0 8px 0;font-size:18px}
+  .controls{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  button{background:#0b2a3a;border:1px solid rgba(255,255,255,.04);color:var(--muted);padding:8px 10px;border-radius:8px;cursor:pointer}
+  button.active{background:var(--accent);color:#021422;border:none}
+  .stat{font-size:13px;color:var(--muted);margin-bottom:6px}
+  .levels{display:flex;flex-direction:column;gap:8px}
+  .level-btn{display:flex;justify-content:space-between;align-items:center;padding:8px;border-radius:8px;background:rgba(255,255,255,0.02);cursor:pointer}
+  .small{font-size:12px;color:var(--muted)}
+  #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:rgba(0,0,0,.6);padding:8px 12px;border-radius:8px;color:#dff3ff;display:none}
+  @media (max-width:980px){#gameWrap{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+
+<div id="gameWrap">
+  <div>
+    <canvas id="game" width="1000" height="360"></canvas>
+    <div class="panel" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between">
+      <div>
+        <div style="font-weight:600">Level: <span id="levelName">1</span></div>
+        <div class="small">Best progress: <span id="best">0%</span></div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-weight:700;font-size:16px" id="status">Ready</div>
+        <div class="small">Press Space / ↑ / Click / Tap to jump</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h1>Dash Runner — Levels</h1>
+    <div class="controls" style="margin-bottom:12px">
+      <button id="btnRestart">Restart</button>
+      <button id="btnMute">Mute</button>
+      <button id="btnAuto">Auto-Play</button>
+    </div>
+
+    <div class="stat">Select level (reach the flag to beat it). Levels unlock sequentially.</div>
+
+    <div class="levels" id="levelList"></div>
+
+    <hr style="border:none;height:1px;background:rgba(255,255,255,.03);margin:12px 0">
+
+    <div class="stat">Distance: <strong id="distance">0</strong> px</div>
+    <div class="stat">Progress: <strong id="progress">0%</strong></div>
+    <div class="stat">Attempts: <strong id="attempts">0</strong></div>
+
+    <div style="margin-top:10px;font-size:13px;color:var(--muted)">
+      Controls: Space / ArrowUp to jump. Click or tap to jump. Hold nothing — single jump physics like Geometry Dash.
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const levelListEl = document.getElementById('levelList');
+  const levelNameEl = document.getElementById('levelName');
+  const bestEl = document.getElementById('best');
+  const statusEl = document.getElementById('status');
+  const distanceEl = document.getElementById('distance');
+  const progressEl = document.getElementById('progress');
+  const attemptsEl = document.getElementById('attempts');
+  const btnRestart = document.getElementById('btnRestart');
+  const btnMute = document.getElementById('btnMute');
+  const btnAuto = document.getElementById('btnAuto');
+  const toast = document.getElementById('toast');
+
+  // Game config
+  const VIEW_W = canvas.width;
+  const VIEW_H = canvas.height;
+  let scaleDraw = 1;
+  function fitCanvas() {
+    const maxW = Math.min(window.innerWidth - 36, 1100);
+    scaleDraw = (maxW / VIEW_W);
+    canvas.style.width = (VIEW_W * scaleDraw) + 'px';
+    canvas.style.height = (VIEW_H * scaleDraw) + 'px';
+  }
+  window.addEventListener('resize', fitCanvas);
+  fitCanvas();
+
+  // Levels data: arrays of segments
+  // Each segment is an object with type: 'ground' (solid), 'spike' (hazard), 'gap' (no ground), 'platform' (solid small), 'flag' (end)
+  // x: starting x, w: width, h: height (for ground), y: vertical offset optionally
+  // We will build levels in arrays in world coordinates.
+  const LEVELS = [
+    {
+      id: 1,
+      name: 'Easy Start',
+      color: '#2ec4b6',
+      bg: '#04394a',
+      description: 'Simple jumps, gentle pace.',
+      width: 3200,
+      segments: [
+        // start ground
+        {type:'ground', x:0, w:400, h:40},
+        // gentle obstacles
+        {type:'gap', x:400, w:100},
+        {type:'ground', x:500, w:260, h:40},
+        {type:'spike', x:740, w:28},
+        {type:'ground', x:768, w:220, h:40},
+        {type:'gap', x:990, w:120},
+        {type:'ground', x:1110, w:240, h:40},
+        {type:'spike', x:1356, w:28},
+        {type:'spike', x:1400, w:28},
+        {type:'ground', x:1436, w:420, h:40},
+        {type:'gap', x:1860, w:140},
+        {type:'ground', x:2006, w:300, h:40},
+        {type:'spike', x:2340, w:28},
+        {type:'ground', x:2368, w:200, h:40},
+        {type:'gap', x:2600, w:120},
+        {type:'ground', x:2728, w:300, h:40},
+        {type:'flag', x:3050, w:32}
+      ]
+    },
+    {
+      id: 2,
+      name: 'Rhythm Run',
+      color: '#ffb86b',
+      bg: '#2a1b0e',
+      description: 'Faster sections and chained obstacles.',
+      width: 4400,
+      segments: [
+        {type:'ground', x:0, w:300, h:40},
+        {type:'gap', x:300, w:90},
+        {type:'ground', x:400, w:200, h:40},
+        {type:'spike', x:610, w:28},{type:'spike', x:650,w:28},{type:'spike',x:690,w:28},
+        {type:'gap', x:728, w:120},
+        {type:'ground', x:860, w:300, h:40},
+        {type:'gap', x:1164, w:160},
+        {type:'platform', x:1340, w:100, h:16, y:-80},
+        {type:'platform', x:1500, w:160, h:16, y:-120},
+        {type:'ground', x:1700, w:300, h:40},
+        {type:'spike', x:2030, w:28},
+        {type:'spike', x:2068, w:28},
+        {type:'gap', x:2106, w:160},
+        {type:'ground', x:2280, w:300, h:40},
+        {type:'spike', x:2540, w:28},{type:'spike', x:2580,w:28},
+        {type:'ground', x:2620, w:420, h:40},
+        {type:'gap', x:3060, w:140},
+        {type:'ground', x:3208, w:200, h:40},
+        {type:'flag', x:3600, w:32}
+      ]
+    },
+    {
+      id: 3,
+      name: 'Pulse Chaos',
+      color: '#ff5c8a',
+      bg: '#2f0b18',
+      description: 'Tighter jumps and tricky gaps.',
+      width: 5200,
+      segments: [
+        {type:'ground', x:0, w:340, h:40},
+        {type:'spike', x:360, w:28},
+        {type:'gap', x:420, w:100},
+        {type:'ground', x:540,w:180,h:40},
+        {type:'gap', x:730,w:60},
+        {type:'spike', x:800,w:28},{type:'spike', x:840,w:28},{type:'spike', x:880,w:28},
+        {type:'ground', x:920,w:300,h:40},
+        {type:'gap', x:1230,w:150},
+        {type:'platform', x:1400,w:120,h:16,y:-70},
+        {type:'platform', x:1580,w:120,h:16,y:-140},
+        {type:'gap', x:1780,w:140},
+        {type:'ground', x:1940,w:260,h:40},
+        {type:'spike', x:2220,w:28},{type:'spike', x:2258,w:28},
+        {type:'gap', x:2286,w:120},
+        {type:'ground', x:2410,w:360,h:40},
+        {type:'spike', x:2830,w:28},
+        {type:'ground', x:2868,w:220,h:40},
+        {type:'gap', x:3100,w:200},
+        {type:'ground', x:3320,w:400,h:40},
+        {type:'flag', x:4720,w:32}
+      ]
+    }
+  ];
+
+  // Persistent storage keys
+  const STORAGE_KEY = 'dash_runner_save_v1';
+
+  // Game state
+  let state = {
+    levelIndex: 0,
+    unlocked: 1,
+    bestProgress: {}, // levelId -> best %
+    attempts: 0,
+    muted: false,
+    autoplay: false
+  };
+
+  // Player physics
+  const player = {
+    x: 150, // fixed screen X (player stays horizontal; world scrolls)
+    y: VIEW_H - 80,
+    vx: 0, vy: 0,
+    w: 28, h: 28,
+    jumpStrength: -10.6,
+    gravity: 0.6,
+    onGround: false,
+    dead: false
+  };
+
+  // World scroll offset (camera)
+  let worldX = 0; // amount world has moved to the left (player distance)
+  let lastTime = 0;
+  let speed = 3.2; // base auto-run speed (in px per frame unit)
+  let timeScale = 1;
+  let playing = false;
+  let level = null;
+
+  // Audio simple feedback using WebAudio
+  let audioCtx = null;
+  function initAudio(){ if(state.muted) return; try{ audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }catch(e){audioCtx = null;} }
+  function beep(freq=440, dur=0.06, vol=0.05){
+    if(state.muted || !audioCtx) return;
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = 'sine';
+    o.frequency.value = freq;
+    g.gain.value = vol;
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
+    setTimeout(()=>o.stop(), dur*1000 + 50);
+  }
+
+  // Save/load state
+  function loadSave(){
+    try{
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if(raw) Object.assign(state, JSON.parse(raw));
+    }catch(e){}
+    state.unlocked = Math.max(1, state.unlocked || 1);
+    state.bestProgress = state.bestProgress || {};
+  }
+  function saveSave(){
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  }
+
+  // Build level geometry into easier to query lists
+  function prepareLevel(l){
+    // Convert segments into arrays of solids and hazards with absolute positions
+    const solids = [];
+    const spikes = [];
+    let lastGroundY = VIEW_H - 40;
+    for(const s of l.segments){
+      if(s.type === 'ground'){
+        solids.push({x:s.x, y: VIEW_H - (s.h || 40), w: s.w, h: s.h || 40});
+      } else if(s.type === 'platform'){
+        solids.push({x:s.x, y: VIEW_H - 40 + (s.y || 0), w: s.w, h: s.h || 16});
+      } else if(s.type === 'spike'){
+        // spikes are hazard objects; make small triangles but collision as rect for simplicity
+        spikes.push({x:s.x, y: VIEW_H - 40 - (s.h || 28), w: s.w || 28, h: s.h || 28});
+      } else if(s.type === 'gap'){
+        // gap simply means no ground for that x-range
+        // nothing to add; we ensure ground discontinuity by not adding ground segments there
+      } else if(s.type === 'flag'){
+        // mark flag as an object hazard/goal
+        spikes.push({x:s.x, y:VIEW_H-40 - 120, w:s.w || 32, h:120, flag:true});
+      }
+    }
+    return {solids, spikes, width: l.width || (l.segments[l.segments.length-1]?.x + 800 || 3000)};
+  }
+
+  // Build UI level list
+  function buildLevelList(){
+    levelListEl.innerHTML = '';
+    LEVELS.forEach((L, idx) => {
+      const unlocked = (idx+1) <= state.unlocked;
+      const div = document.createElement('div');
+      div.className = 'level-btn';
+      if(!unlocked) div.style.opacity = 0.5;
+      div.innerHTML = `<div>
+          <strong>${idx+1}. ${L.name}</strong><div class="small">${L.description}</div>
+        </div>
+        <div style="text-align:right">
+          <div class="small">Best: ${Math.round((state.bestProgress[L.id]||0))}%</div>
+          <div style="height:8px"></div>
+          <button ${unlocked? '':'disabled'} data-idx="${idx}">${unlocked? 'Play':'Locked'}</button>
+        </div>`;
+      levelListEl.appendChild(div);
+      const btn = div.querySelector('button');
+      btn.addEventListener('click', () => {
+        if(!unlocked) { showToast('This level is locked. Beat previous levels to unlock.'); return; }
+        loadLevel(idx);
+      });
+    });
+  }
+
+  // Show toast
+  let toastTimer = 0;
+  function showToast(txt, t=1400){
+    toast.textContent = txt;
+    toast.style.display = 'block';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(()=>{ toast.style.display='none'; }, t);
+  }
+
+  // Physics helpers
+  function rectsOverlap(a,b){
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  // Reset player for level start
+  function startRun(){
+    player.y = VIEW_H - 80;
+    player.vx = 0;
+    player.vy = 0;
+    player.onGround = false;
+    player.dead = false;
+    worldX = 0;
+    playing = true;
+    lastTime = performance.now();
+    state.attempts = (state.attempts || 0) + 1;
+    attemptsEl.textContent = state.attempts;
+    statusEl.textContent = 'Playing';
+    beep(880,0.06,0.04);
+    // resume audio context if suspended (for browsers requiring user gesture)
+    if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  }
+
+  function endRun(success){
+    playing = false;
+    player.dead = true;
+    statusEl.textContent = success ? 'Complete!' : 'Crashed';
+    beep(success? 1200:220, 0.1, 0.06);
+    // update best progress
+    const pct = Math.min(100, Math.round(100 * (worldX / (level.width || level.width))));
+    const lid = LEVELS[state.levelIndex].id;
+    state.bestProgress[lid] = Math.max(state.bestProgress[lid]||0, pct);
+    if(success){
+      // unlock next level
+      state.unlocked = Math.max(state.unlocked, state.levelIndex + 2);
+      showToast('Level complete! Unlocked level ' + (state.levelIndex+2));
+    }
+    saveSave();
+    buildLevelList();
+    updateUI();
+  }
+
+  // Jump
+  function doJump(){
+    if(player.dead) {
+      // restart on jump if dead
+      resetToLevel(state.levelIndex);
+      return;
+    }
+    // Only single jump allowed when on ground
+    if(player.onGround){
+      player.vy = player.jumpStrength;
+      player.onGround = false;
+      beep(1200,0.05,0.04);
+    }
+  }
+
+  // Reset / reload
+  function resetToLevel(idx){
+    state.levelIndex = idx;
+    loadLevel(idx);
+  }
+
+  // Load level by index
+  function loadLevel(idx){
+    // prepare
+    level = LEVELS[idx];
+    const prepared = prepareLevel(level);
+    level.solids = prepared.solids;
+    level.spikes = prepared.spikes;
+    level.width = prepared.width;
+    state.levelIndex = idx;
+    // UI
+    levelNameEl.textContent = `${idx+1} — ${level.name}`;
+    statusEl.textContent = 'Ready';
+    worldX = 0;
+    player.dead = false;
+    playing = false;
+    player.y = VIEW_H - 80;
+    player.vy = 0;
+    // stats
+    distanceEl.textContent = '0';
+    progressEl.textContent = '0%';
+    attemptsEl.textContent = state.attempts || 0;
+    bestEl.textContent = Math.round((state.bestProgress[level.id] || 0)) + '%';
+    // set colors
+    canvas.style.background = `linear-gradient(${level.bg}, #001219)`;
+    updateUI();
+    // small hint
+    showToast('Level loaded: ' + level.name);
+  }
+
+  // Update UI elements that depend on state
+  function updateUI(){
+    distanceEl.textContent = Math.max(0, Math.floor(worldX));
+    const pct = Math.min(100, Math.round(100 * (worldX / (level.width || 1))));
+    progressEl.textContent = pct + '%';
+    bestEl.textContent = Math.round((state.bestProgress[level.id] || 0)) + '%';
+    levelNameEl.textContent = `${state.levelIndex+1} — ${LEVELS[state.levelIndex].name}`;
+  }
+
+  // Input
+  let keys = {};
+  window.addEventListener('keydown', (e)=> {
+    keys[e.code] = true;
+    if(e.code === 'Space' || e.code === 'ArrowUp') {
+      e.preventDefault();
+      if(!audioCtx) initAudio();
+      doJump();
+    } else if(e.code === 'KeyR') {
+      resetToLevel(state.levelIndex);
+    }
+  });
+  window.addEventListener('keyup', (e)=> { keys[e.code] = false; });
+
+  canvas.addEventListener('mousedown', (e)=> {
+    if(!audioCtx) initAudio();
+    doJump();
+  });
+  canvas.addEventListener('touchstart', (e)=> {
+    e.preventDefault();
+    if(!audioCtx) initAudio();
+    doJump();
+  }, {passive:false});
+
+  btnRestart.addEventListener('click', ()=> resetToLevel(state.levelIndex));
+  btnMute.addEventListener('click', ()=> {
+    state.muted = !state.muted;
+    btnMute.textContent = state.muted ? 'Unmute' : 'Mute';
+    if(!state.muted) initAudio();
+    saveSave();
+  });
+  btnAuto.addEventListener('click', ()=> {
+    state.autoplay = !state.autoplay;
+    btnAuto.classList.toggle('active', state.autoplay);
+    btnAuto.textContent = state.autoplay ? 'Auto-Play On' : 'Auto-Play';
+    saveSave();
+  });
+
+  // Simple AI for autoplay (timed jumps)
+  function autoJumpLogic(){
+    if(!state.autoplay) return false;
+    // Lookahead a short distance to detect upcoming gaps or spikes and jump accordingly.
+    const lookahead = 160;
+    const px = worldX + player.x;
+    // check for gap: if there's no ground in range [px + lookahead - 40, px + lookahead + 20]
+    const checkX = px + lookahead;
+    const onAnyGround = level.solids.some(s => checkX >= s.x && checkX <= s.x + s.w && (player.y + player.h) <= (s.y + s.h + 1));
+    const needJump = !onAnyGround;
+    // also check spikes directly ahead (collisions)
+    const spikeAhead = level.spikes.some(sp => sp.x > px && sp.x < px + lookahead + 20);
+    if(needJump || spikeAhead) return true;
+    return false;
+  }
+
+  // Game loop
+  function loop(ts){
+    const dt = Math.min(40, ts - lastTime || 16) / 16.67; // normalized to ~60fps
+    lastTime = ts;
+    // autoplayer triggers jump
+    if(state.autoplay && !player.dead && !playing) {
+      startRun();
+    }
+    if(state.autoplay && playing && autoJumpLogic()){
+      doJump();
+    }
+    if(playing && !player.dead){
+      // advance world
+      worldX += speed * dt * timeScale;
+      // physics
+      player.vy += player.gravity * dt;
+      player.y += player.vy * dt * 1.0;
+
+      // Ground collision detection: find any solid under player's feet at its world x
+      player.onGround = false;
+      const playerWorldRect = { x: worldX + player.x - 4, y: player.y, w: player.w + 8, h: player.h };
+      // Snap to top of ground if overlapping
+      for(const s of level.solids){
+        const solidRect = { x: s.x, y: s.y - 0.5, w: s.w, h: s.h + 0.5 };
+        if(rectsOverlap(playerWorldRect, solidRect)){
+          // place player on top
+          player.onGround = true;
+          player.vy = 0;
+          player.y = s.y - player.h - 0.01;
+          break;
+        }
+      }
+
+      // If player falls below screen -> death
+      if(player.y > VIEW_H + 200){
+        endRun(false);
+      }
+
+      // Check hazards (spikes)
+      for(const sp of level.spikes){
+        const spikeRect = { x: sp.x, y: sp.y, w: sp.w, h: sp.h };
+        if(spikeRect.flag){
+          // flag reach: success when player's world x passes flag x + small tolerance
+          if(worldX + player.x > sp.x + 6){
+            endRun(true);
+          }
+        } else {
+          if(rectsOverlap(playerWorldRect, spikeRect)){
+            endRun(false);
+            break;
+          }
+        }
+      }
+
+      // update UI (distance/progress)
+      updateUI();
+    }
+
+    // Render
+    draw();
+
+    requestAnimationFrame(loop);
+  }
+
+  // Drawing helpers
+  function drawGrid(){
+    // subtle grid / parallax
+    const base = 40;
+    ctx.fillStyle = 'rgba(255,255,255,0.02)';
+    for(let gx = - (worldX % base); gx < VIEW_W; gx += base){
+      ctx.fillRect(gx, VIEW_H-48, 1, 24);
+    }
+  }
+
+  function draw(){
+    // Clear
+    ctx.clearRect(0,0,VIEW_W,VIEW_H);
+
+    // Background gradient already set via canvas style; draw parallax shapes
+    // distant band
+    ctx.fillStyle = 'rgba(0,0,0,0.12)';
+    ctx.fillRect(0, VIEW_H - 160, VIEW_W, 160);
+
+    // Draw solids (ground/platforms)
+    for(const s of level.solids){
+      const sx = Math.round(s.x - worldX);
+      // skip if offscreen
+      if(sx + s.w < -200 || sx > VIEW_W + 200) continue;
+      ctx.fillStyle = level.color + 'cc';
+      ctx.fillRect(sx, s.y, s.w, s.h);
+      // top highlight
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      ctx.fillRect(sx, s.y, s.w, 4);
+    }
+
+    // Draw spikes (triangles)
+    for(const sp of level.spikes){
+      const sx = Math.round(sp.x - worldX);
+      if(sx + sp.w < -100 || sx > VIEW_W + 100) continue;
+      if(sp.flag){
+        // flag pole & banner
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(sx, sp.y, 2, sp.h+20);
+        ctx.fillStyle = level.color;
+        ctx.fillRect(sx+4, sp.y+12, 28, 16);
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(sx+8, sp.y+16, 12, 4);
+        continue;
+      }
+      // spike body
+      ctx.beginPath();
+      ctx.moveTo(sx, sp.y + sp.h);
+      ctx.lineTo(sx + sp.w/2, sp.y);
+      ctx.lineTo(sx + sp.w, sp.y + sp.h);
+      ctx.closePath();
+      ctx.fillStyle = '#d7263d';
+      ctx.fill();
+      // spike base
+      ctx.fillStyle = '#08121a';
+      ctx.fillRect(sx - 2, sp.y + sp.h, sp.w + 4, 6);
+    }
+
+    // Draw player (square)
+    const px = player.x;
+    const py = player.y;
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(px+4, py+player.h+2, player.w, 6);
+    // main block
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(px, py, player.w, player.h);
+    // cube face
+    ctx.fillStyle = level.color;
+    ctx.fillRect(px+4, py+4, player.w-8, player.h-8);
+
+    // HUD progress bar
+    const barW = VIEW_W - 24;
+    const barH = 8;
+    const barX = 12, barY = 12;
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fillRect(barX, barY, barW, barH);
+    const pct = Math.min(1, worldX / (level.width || 1));
+    ctx.fillStyle = level.color;
+    ctx.fillRect(barX, barY, Math.max(2, Math.floor(barW * pct)), barH);
+
+    // small text overlay
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.font = '14px Inter, Arial';
+    ctx.fillText('Level: ' + (state.levelIndex+1) + ' — ' + level.name, 14, 42);
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.font = '12px Inter, Arial';
+    ctx.fillText('Distance: ' + Math.floor(worldX) + ' px', 14, 60);
+  }
+
+  // Initialization
+  function init(){
+    loadSave();
+    buildLevelList();
+    // load default first level
+    if(!LEVELS[state.levelIndex]) state.levelIndex = 0;
+    loadLevel(state.levelIndex);
+    // UI buttons states
+    btnMute.textContent = state.muted ? 'Unmute' : 'Mute';
+    btnAuto.classList.toggle('active', state.autoplay);
+    btnAuto.textContent = state.autoplay ? 'Auto-Play On' : 'Auto-Play';
+    // audio init on first gesture
+    window.addEventListener('pointerdown', function initAudioOnGesture(){ initAudio(); window.removeEventListener('pointerdown', initAudioOnGesture); });
+    // start render loop
+    requestAnimationFrame(loop);
+  }
+
+  // expose some debug for user
+  window.__DashRunner = {
+    restart: ()=> resetToLevel(state.levelIndex),
+    loadLevel: (i)=> loadLevel(i),
+    state
+  };
+
+  init();
+})();
+</script>
+
+</body>
+</html>
